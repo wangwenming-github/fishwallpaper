@@ -347,8 +347,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   // A screen counts as covered when ordinary windows of other apps hide most of it (a maximized or full-screen
-  // window). Sample a 16x10 grid of points and test them against the on-screen window list; this runs once a
-  // second, costing almost nothing, and leaves the pond's quality untouched whenever any of it is visible.
+  // window), the pond's controls along with the rest. Sample a 16x10 grid of points and test them against the
+  // on-screen window list; this runs once a second, costing almost nothing, and leaves the pond's quality
+  // untouched whenever any of it is visible.
   private func updateOcclusion() {
     guard occlusionEnabled, !wallpaper.isEmpty else { return }
     // A panel lifted above the icons is being looked at; never rest it.
@@ -368,19 +369,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
           let p = CGPoint(
             x: frame.minX + frame.width * (CGFloat(col) + 0.5) / CGFloat(cols),
             y: frame.minY + frame.height * (CGFloat(row) + 0.5) / CGFloat(rows))
-          for w in list {
-            guard (w[kCGWindowLayer as String] as? Int) == 0 else { continue }
-            guard (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.95 else { continue }
-            guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value != myPID else { continue }
-            let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
-            guard let x = (b["X"] as? NSNumber)?.doubleValue, let y = (b["Y"] as? NSNumber)?.doubleValue,
-              let width = (b["Width"] as? NSNumber)?.doubleValue, let height = (b["Height"] as? NSNumber)?.doubleValue
-            else { continue }
-            if p.x >= x && p.x <= x + width && p.y >= y && p.y <= y + height { coveredCells += 1; break }
-          }
+          if Self.hidden(p, by: list, except: myPID) { coveredCells += 1 }
         }
       }
-      let covered = Double(coveredCells) / Double(cols * rows) >= 0.92
+      var covered = Double(coveredCells) / Double(cols * rows) >= 0.92
+      // Controls that are showing must stay clickable. The grid is coarse, so the dock and the weather card
+      // (where the page last reported them) have to be hidden too before the screen counts as covered.
+      if covered {
+        for r in pane.rects {
+          for i in 0...4 { for j in 0...4 {
+            let p = CGPoint(x: r.minX + r.width * CGFloat(i) / 4, y: primaryH - (r.minY + r.height * CGFloat(j) / 4))
+            if !Self.hidden(p, by: list, except: myPID) { covered = false }
+          } }
+        }
+      }
       if covered != pane.covered { pane.covered = covered; changed = true }
     }
     if changed {
@@ -388,6 +390,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       NSLog("碧池观鱼 wallpaper %@: %@", wallpaper.map { $0.covered ? "covered" : "visible" }.joined(separator: ","),
         (userPaused || screensAsleep) ? "paused by user/sleep" : "auto")
     }
+  }
+
+  // Whether an ordinary, opaque window of another app lies over this point (window-server coordinates).
+  private static func hidden(_ p: CGPoint, by list: [[String: Any]], except myPID: Int32) -> Bool {
+    for w in list {
+      guard (w[kCGWindowLayer as String] as? Int) == 0 else { continue }
+      guard (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.95 else { continue }
+      guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value != myPID else { continue }
+      let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
+      guard let x = (b["X"] as? NSNumber)?.doubleValue, let y = (b["Y"] as? NSNumber)?.doubleValue,
+        let width = (b["Width"] as? NSNumber)?.doubleValue, let height = (b["Height"] as? NSNumber)?.doubleValue
+      else { continue }
+      if p.x >= x && p.x <= x + width && p.y >= y && p.y <= y + height { return true }
+    }
+    return false
   }
 
   // A menu command goes to one page (the interactive window if open); its save carries the change to the others.
