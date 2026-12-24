@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+> 本仓库是 [moli-xia/fishwallpaper](https://github.com/moli-xia/fishwallpaper) 的 fork，`main` 与上游保持一致。
+> 分支 [`feat/macos-occlusion-pause-draggable-card`](https://github.com/wangwenming-github/fishwallpaper/tree/feat/macos-occlusion-pause-draggable-card)
+> 在 v1.2.1 上叠加了两项修改：被其他应用窗口遮住时自动停止绘制、天气/时间卡片可拖动。
+> 上游未附许可证，代码与素材版权归原作者；本 fork 不提供安装包。详见 [PATCH-NOTICE.md](PATCH-NOTICE.md)。
+
 <p align="center"><img src="docs/screenshots/icon.png" width="128" alt="碧池观鱼图标"></p>
 
 <h1 align="center">碧池观鱼</h1>
