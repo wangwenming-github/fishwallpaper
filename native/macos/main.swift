@@ -80,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var screensAsleep = false
   private var occlusion: Timer?
   private var occlusionEnabled = false
+  private var rebuildWork: DispatchWorkItem?
   // Latest weather and night the pond reported, for the menu's check marks.
   private var weather = "sunny"
   private var night = false
@@ -109,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ]
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-    ) { [weak self] _ in self?.rebuildWallpaper() }
+    ) { [weak self] _ in self?.scheduleRebuild() }
     // Nobody sees the pond while the displays sleep or another user is logged in: stop drawing it.
     let ws = NSWorkspace.shared.notificationCenter
     for (name, asleep) in [
@@ -235,7 +236,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       // The Dock and the window server keep whole-screen windows that pass clicks through except on their own
       // strip, which visibleFrame already leaves out; the strip just above the Dock passes them through as well.
       let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-      if owner == "com.apple.dock" || (owner == nil && layer <= icons + 1) { continue }
+      // "Show Desktop" (F11, the hot corner, a trackpad spread) lays a WindowManager overlay over the whole
+      // screen; what it shows is still the open desktop, so a tap on it is a tap on the water. Window names
+      // need Screen Recording permission, which the app does not ask for, so go by the owning process.
+      if owner == "com.apple.dock" || owner == "com.apple.WindowManager"
+        || (owner == nil && layer <= icons + 1)
+      { continue }
       return layer == icons
     }
     return false
@@ -284,6 +290,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     view.navigationDelegate = self
     view.loadFileURL(indexURL, allowingReadAccessTo: Bundle.main.resourceURL ?? indexURL)
     return view
+  }
+
+  // A display change (resolution, arrangement, sleep, wake) posts this notification; a display sleep or wake can
+  // post it dozens of times in a row (a sleeping display reconfigures while it settles). Rebuild once when the
+  // burst stops instead of once per notification, or the app would reload the pond dozens of times in a second.
+  private func scheduleRebuild() {
+    rebuildWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      self?.rebuildWork = nil
+      self?.rebuildWallpaper()
+    }
+    rebuildWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
   }
 
   private func rebuildWallpaper() {
