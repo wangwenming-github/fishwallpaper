@@ -67,6 +67,7 @@ final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var wallpaper: [Pane] = []
   private var mouseMonitors: [Any] = []
+  private var tapDown: NSPoint?  // where a click seen in another app went down, until it comes back up
   // The wallpaper's own level, just above the desktop picture; and the level just below ordinary app windows,
   // above Finder's desktop, the icons and desktop widgets, for the click catcher and for a wallpaper with a panel open.
   static let wallpaperLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
@@ -99,7 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     rebuildWallpaper()
     // Follow the cursor as it moves, so a control takes a click the moment the pointer reaches it.
     // (Watching mouse movement needs no special permission, unlike watching keys.)
+    // A tap on the open desktop feeds the pond; the pond only listens and the click still belongs to the desktop.
+    let taps = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] e in self?.desktopTap(e) }
     mouseMonitors = [
+      taps as Any,
       NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in self?.pumpMouse() } as Any,
       NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] e in self?.pumpMouse(); return e } as Any,
     ]
@@ -177,6 +181,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pane.webView.mouseMoved(with: event)  // the cursor left: let the page drop its hover highlight
       }
     }
+  }
+
+  // Clicks on the open desktop belong to the desktop and keep going to it, its icons and widgets; the pond only
+  // listens for a tap there and feeds where it landed, the way the Windows and Android hosts do. Our own windows
+  // and the catcher take their clicks before the monitor could see them, so a dock button never feeds as well.
+  private func desktopTap(_ e: NSEvent) {
+    // Events watched in other apps carry no window, so their location is already a point on the screen.
+    let point = e.window?.convertPoint(toScreen: e.locationInWindow) ?? e.locationInWindow
+    if e.type == .leftMouseDown {
+      // A click with ⌃, ⌥ or ⌘ is a command for the desktop, not a tap on the water.
+      tapDown = e.modifierFlags.intersection([.control, .option, .command]).isEmpty ? point : nil
+      return
+    }
+    guard e.type == .leftMouseUp, let down = tapDown else { return }
+    tapDown = nil
+    feedAtDesktop(from: down, to: point)
+  }
+
+  func feedAtDesktop(from down: NSPoint, to point: NSPoint) {
+    // A drag on the desktop (a rubber-band selection, an icon being moved) is not a tap.
+    guard hypot(point.x - down.x, point.y - down.y) <= 5, !userPaused, !screensAsleep,
+      let pane = wallpaper.first(where: { !$0.modal && $0.screen.frame.contains(point) }),
+      landsOnDesktop(point, on: pane.screen)
+    else { return }
+    // Somebody is looking at the pond where the tap landed: draw it again, even if the rest is hidden.
+    if pane.covered { pane.covered = false; applyPause() }
+    let f = pane.screen.frame
+    pane.webView.callAsyncJavaScript(
+      "window.feedAt && feedAt(x, y)", arguments: ["x": point.x - f.minX, "y": f.maxY - point.y], in: nil, in: .page,
+      completionHandler: nil)
+  }
+
+  // Whether a click at this point on the screen would land on the open desktop. The first window under it has to
+  // be the layer that holds Finder's desktop icons, below every ordinary window and widget.
+  private func landsOnDesktop(_ point: NSPoint, on screen: NSScreen) -> Bool {
+    // The menu bar and the Dock take their own clicks.
+    guard screen.visibleFrame.contains(point) else { return false }
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    let myPID = ProcessInfo.processInfo.processIdentifier
+    let icons = Int(CGWindowLevelForKey(.desktopIconWindow))
+    // Window-server bounds use top-left origin global coordinates; Cocoa screens use bottom-left.
+    let y = (NSScreen.screens.first?.frame.height ?? 0) - point.y
+    for w in list {
+      let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+      guard pid != myPID else { continue }
+      let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
+      guard let x = (b["X"] as? NSNumber)?.doubleValue, let top = (b["Y"] as? NSNumber)?.doubleValue,
+        let width = (b["Width"] as? NSNumber)?.doubleValue, let height = (b["Height"] as? NSNumber)?.doubleValue
+      else { continue }
+      guard point.x >= x, point.x <= x + width, y >= top, y <= top + height else { continue }
+      let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
+      // The Dock and the window server keep whole-screen windows that pass clicks through except on their own
+      // strip, which visibleFrame already leaves out; the strip just above the Dock passes them through as well.
+      let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+      if owner == "com.apple.dock" || (owner == nil && layer <= icons + 1) { continue }
+      return layer == icons
+    }
+    return false
   }
 
   // While a panel is open the wallpaper is lifted above the desktop icons and made key, so every field,
@@ -605,6 +667,28 @@ extension AppDelegate {
         if type == .leftMouseDown { pane.catcher.mouseDown(with: e) } else { pane.catcher.mouseUp(with: e) }
       }
     }
+    // A tap on the open desktop feeds the pond where it landed, and a drag there leaves it alone.
+    var tapSpot: NSPoint?
+    func desktopTapCheck(_ feeds: Bool) {
+      let pane = self.wallpaper[0], f = pane.screen.frame
+      for row in 0..<10 { for col in 0..<16 {
+        let p = NSPoint(x: f.minX + f.width * (CGFloat(col) + 0.5) / 16, y: f.minY + f.height * (CGFloat(row) + 0.5) / 10)
+        if tapSpot == nil && !pane.rects.contains(where: { $0.contains(p) }) && self.landsOnDesktop(p, on: pane.screen) { tapSpot = p }
+      } }
+      guard let p = tapSpot else { return NSLog("SELFTEST INFO no open desktop to tap: desktop tap not exercised") }
+      let food = "return { food: simulation.food.length }"
+      self.js(pane.webView, food) { before in
+        self.feedAtDesktop(from: p, to: p)
+        self.js(pane.webView, food) { after in
+          let grew = (after["food"] as? Int ?? 0) - (before["food"] as? Int ?? 0)
+          check(feeds ? (1...9).contains(grew) : grew == 0, "a tap on the open desktop \(feeds ? "drops food where it landed (+\(grew))" : "only stirs the water (+\(grew))")")
+          self.feedAtDesktop(from: p, to: NSPoint(x: p.x + 60, y: p.y))
+          self.js(pane.webView, food) { dragged in
+            check((dragged["food"] as? Int ?? 0) <= (after["food"] as? Int ?? 0), "a drag on the open desktop does not feed")
+          }
+        }
+      }
+    }
     at(1) {
       let pane = self.wallpaper[0]
       check(pane.overlay.level.rawValue > Int(CGWindowLevelForKey(.desktopIconWindow)) && pane.overlay.level < .normal,
@@ -619,12 +703,14 @@ extension AppDelegate {
         click(at: p)
       }
     }
+    at(1.5) { desktopTapCheck(!(feed0 ?? true)) }
     at(1) {
       self.js(self.wallpaper[0].webView, "return { feed: feedMode }") { s in
         check(feed0 != nil && s["feed"] as? Bool == !(feed0 ?? true), "clicking 投喂 on the wallpaper toggles feeding")
       }
       center("#feed-button") { click(at: $0) }
     }
+    at(1.5) { desktopTapCheck(feed0 ?? true) }
     at(1) {
       self.js(self.wallpaper[0].webView, "return { feed: feedMode }") { s in check(s["feed"] as? Bool == feed0, "clicking 投喂 again turns it back") }
       center(".dock [data-panel=weather]") { click(at: $0) }
