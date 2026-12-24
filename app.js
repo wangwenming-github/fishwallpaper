@@ -184,3 +184,28 @@ window.pondControl={
 window.pondTap=(x,y)=>{if(!scene)return;if(simulation.food.length<=160){feedMode=true;feedAt(x,y);}else{scene.startle(x,y);scene.drop(x,y,9*scene.scale,.9);simulation.scare(x,y,170*scene.scale);}};
 // Wallpaper Engine web wallpaper lifecycle and editable properties.
 window.wallpaperPropertyListener={applyGeneralProperties(properties){if(properties.fps)hostFps=clamp(Number(properties.fps)||60,1,144);},applyUserProperties(properties){if(properties.weather&&['sunny','cloudy','rain','snow'].includes(properties.weather.value)){settings.weather=properties.weather.value;settings.autoWeather=false;weatherRequest++;}if(properties.speed)settings.speed=clamp(Number(properties.speed.value)||1,.3,2);if(properties.showui)setZen(!properties.showui.value);for(const [p,k] of [['water','water'],['weathersound','weatherSound']])if(properties[p])settings[k]=!!properties[p].value;if(properties.rainamount)settings.rainAmount=clamp(Number(properties.rainamount.value)||0,0,1);if(properties.snowamount)settings.snowAmount=clamp(Number(properties.snowamount.value)||0,0,1);if(properties.watertype&&PondAudio.WATERS.includes(properties.watertype.value))settings.waterType=properties.watertype.value;if(properties.music&&PondAudio.MUSIC.includes(properties.music.value))settings.music=properties.music.value;if(properties.volume)settings.volume=clamp(Number(properties.volume.value)||0,0,1);applyWeather();if(properties.sound&&!!properties.sound.value!==sound.active)toggleSound();},setPaused:setPausedState};
+
+// Local addition: the weather/time card can be dragged; its position is remembered, double-click resets it.
+(()=>{
+  const card=document.querySelector('.weather-card');if(!card)return;
+  const KEY='bichi-weather-card-pos';
+  const clamp=(x,y)=>{const r=card.getBoundingClientRect(),w=r.width||222,h=r.height||180;
+    return [Math.min(Math.max(8,x),Math.max(8,innerWidth-w-8)),Math.min(Math.max(8,y),Math.max(8,innerHeight-h-8))];};
+  const apply=(x,y)=>{const [cx,cy]=clamp(x,y);card.style.left=cx+'px';card.style.top=cy+'px';card.style.right='auto';card.style.bottom='auto';};
+  try{const p=JSON.parse(localStorage.getItem(KEY)||'null');
+    if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y))apply(p.x,p.y);}catch{}
+  let off=null,moved=false;
+  card.addEventListener('pointerdown',e=>{
+    if(e.button!==0||e.target.closest('button,a,input,select,textarea'))return;
+    const r=card.getBoundingClientRect();off={x:e.clientX-r.left,y:e.clientY-r.top};moved=false;
+    card.setPointerCapture(e.pointerId);card.classList.add('dragging');
+  });
+  card.addEventListener('pointermove',e=>{if(!off)return;moved=true;apply(e.clientX-off.x,e.clientY-off.y);});
+  const end=()=>{if(!off)return;off=null;card.classList.remove('dragging');
+    if(moved){const r=card.getBoundingClientRect();try{localStorage.setItem(KEY,JSON.stringify({x:r.left,y:r.top}));}catch{}}};
+  card.addEventListener('pointerup',end);card.addEventListener('pointercancel',end);
+  card.addEventListener('dblclick',()=>{try{localStorage.removeItem(KEY);}catch{}
+    card.style.left='';card.style.top='';card.style.right='';card.style.bottom='';});
+  addEventListener('resize',()=>{const r=card.getBoundingClientRect();
+    if(card.style.left)apply(r.left,r.top);});
+})();

@@ -9,3 +9,6 @@
 .sound-ctl{display:flex;align-items:center;gap:12px;flex-shrink:0}.sound-ctl input[type=range]{width:110px;min-width:0;flex:none}.sound-ctl select{width:88px}
 /* The live wallpaper shows only the pond: the home screen has its own clock and controls. */
 .wallpaper .ui,.wallpaper .zen-exit,.wallpaper #toast{display:none!important}
+
+.weather-card{cursor:grab;touch-action:none}
+.weather-card.dragging{cursor:grabbing;user-select:none;transition:none}
