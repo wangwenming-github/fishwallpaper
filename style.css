@@ -12,3 +12,6 @@
 
 .weather-card{cursor:grab;touch-action:none}
 .weather-card.dragging{cursor:grabbing;user-select:none;transition:none}
+
+/* The title badge is left out: the pond speaks for itself. */
+.masthead{display:none}
