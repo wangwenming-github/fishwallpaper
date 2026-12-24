@@ -111,7 +111,7 @@ function drawPreview(dt){
   if(!previewFish.painting)previewFish.phase+=dt*4.2;
   PondScene.drawKoi2D(c,previewFish,previewSprite,sprites,previewCanvas.width*.53,previewCanvas.height*.5,0,previewFish.size*PREVIEW_K,previewFish.painting?0:.5);
 }
-function frame(now){requestAnimationFrame(frame);const frameInterval=1000/Math.min(hostFps,settings.quality==='eco'?30:60);if(now-lastFrame<frameInterval*.8)return;lastFrame=now;const dt=last?Math.min((now-last)/1000,.05):.016;last=now;if(paused||document.hidden||!renderer)return;time+=dt;
+let rafId=0;function frame(now){rafId=0;if(!paused)rafId=requestAnimationFrame(frame);const frameInterval=1000/Math.min(hostFps,settings.quality==='eco'?30:60);if(now-lastFrame<frameInterval*.8)return;lastFrame=now;const dt=last?Math.min((now-last)/1000,.05):.016;last=now;if(paused||document.hidden||!renderer)return;time+=dt;
   // Judge smoothness against the frame rate this pond aims for, not a fixed number (a 30 fps host is not "slow").
   if(time>4&&perf.level<2&&dpr>1){perf.t+=dt;perf.n++;if(perf.t>5){const fps=perf.n/perf.t;if(fps<targetFps()*.75){perf.level++;resize();if(!wallpaperMode)toast('已自动调低画面精度，让池塘保持流畅');}perf.log=fps;perf.t=perf.n=0;}}
   // A status line in the host's log now and then (Android logcat, WebView2 dev tools) for checking a device.
@@ -173,7 +173,7 @@ async function toggleSound(){try{const on=await sound.toggle();$('#sound-button'
 $('#sound-button').addEventListener('click',toggleSound);
 document.addEventListener('visibilitychange',()=>{last=0;if(sound.context&&sound.active){if(document.hidden)sound.context.suspend();else sound.context.resume();}if(document.hidden)persist();});
 addEventListener('pagehide',persist);
-function setPausedState(value){paused=!!value;last=0;if(sound.context&&sound.active){if(paused)sound.context.suspend();else sound.context.resume();}}
+function setPausedState(value){const wasPaused=paused;paused=!!value;last=0;if(sound.context&&sound.active){if(paused)sound.context.suspend();else sound.context.resume();}if(paused){if(rafId){cancelAnimationFrame(rafId);rafId=0;}}else if(wasPaused){rafId=requestAnimationFrame(frame);}}
 // For a host app (the macOS menu-bar item): switch weather or night, pause the pond, read the current state.
 window.pondControl={
   set(o={}){if(['sunny','cloudy','rain','snow'].includes(o.weather)){settings.weather=o.weather;settings.autoWeather=false;weatherRequest++;}if(typeof o.night==='boolean')settings.night=o.night;applyWeather();persist();if(activePanel==='weather')renderWeather();return this.state();},

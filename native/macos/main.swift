@@ -49,6 +49,7 @@ final class Pane {
   var rects: [CGRect] = []  // the pond's controls, in screen coordinates
   var hot = false  // cursor over a control: the catcher takes the mouse
   var modal = false  // a panel is open: the whole wallpaper is lifted above the icons and takes the keyboard
+  var covered = false  // hidden behind another app's windows: stop drawing it until it shows again
   init(window: WallpaperWindow, webView: WKWebView, overlay: NSWindow, catcher: ClickCatcher, screen: NSScreen) {
     self.window = window; self.webView = webView; self.overlay = overlay; self.catcher = catcher; self.screen = screen
   }
@@ -76,6 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var refresh: Timer?
   private var userPaused = false
   private var screensAsleep = false
+  private var occlusion: Timer?
+  private var occlusionEnabled = false
   // Latest weather and night the pond reported, for the menu's check marks.
   private var weather = "sunny"
   private var night = false
@@ -114,6 +117,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self?.applyPause()
       }
     }
+    // Stop drawing while other apps' windows hide the wallpaper; resume as soon as part of it shows again.
+    let debugLevel = ProcessInfo.processInfo.environment["BICHI_DEBUG_LEVEL"] == "1"
+    if ProcessInfo.processInfo.environment["BICHI_SELFTEST"] == nil && !debugLevel {
+      occlusionEnabled = true
+      occlusion = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateOcclusion() }
+    }
     NSLog("碧池观鱼 wallpaper ready on %d screen(s)", NSScreen.screens.count)
     if let folder = ProcessInfo.processInfo.environment["BICHI_SELFTEST"] { runSelfTest(folder: folder) }
   }
@@ -133,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   // Refresh the controls' positions a few times a second (and right after a click), so a panel opened
   // from the dock is lifted and ready for typing before the cursor gets there.
   private func refreshRects() {
-    for pane in wallpaper {
+    for pane in wallpaper where !pane.covered {
       pane.webView.evaluateJavaScript(Self.rectsJS) { [weak self, weak pane] result, error in
         guard let self = self, let pane = pane, error == nil, let info = result as? [String: Any] else { return }
         // JS numbers arrive as NSNumber; casting straight to [[CGFloat]] silently fails.
@@ -155,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   // The catcher takes the mouse only while the cursor is over the pond's controls;
   // everywhere else clicks fall through to the desktop, its icons and widgets as usual.
   func pumpMouse(at mouse: NSPoint = NSEvent.mouseLocation) {
-    for pane in wallpaper where !pane.modal {
+    for pane in wallpaper where !pane.modal && !pane.covered {
       let hot = pane.rects.contains { $0.contains(mouse) }
       guard hot != pane.hot else { continue }
       pane.hot = hot
@@ -177,6 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     guard pane.modal != open else { return }
     pane.modal = open
     if open {
+      if pane.covered { pane.covered = false; applyPause() }
       pane.overlay.orderOut(nil)
       pane.window.level = Self.aboveDesktop
       pane.window.ignoresMouseEvents = false
@@ -263,13 +273,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     for entry in wallpaper { entry.webView.reload() }
   }
 
-  // The wallpaper rests while paused from the menu or while nobody can see it; the interactive window never does.
+  // The wallpaper rests while paused from the menu, while nobody can see it, or while other windows cover it;
+  // the interactive window never does.
   private func applyPause() {
-    let paused = userPaused || screensAsleep
     for entry in wallpaper {
+      let paused = userPaused || screensAsleep || entry.covered
       entry.webView.callAsyncJavaScript(
         "window.pondControl && pondControl.pause(paused)", arguments: ["paused": paused], in: nil, in: .page,
         completionHandler: nil)
+    }
+  }
+
+  // A screen counts as covered when ordinary windows of other apps hide most of it (a maximized or full-screen
+  // window). Sample a 16x10 grid of points and test them against the on-screen window list; this runs once a
+  // second, costing almost nothing, and leaves the pond's quality untouched whenever any of it is visible.
+  private func updateOcclusion() {
+    guard occlusionEnabled, !wallpaper.isEmpty else { return }
+    // A panel lifted above the icons is being looked at; never rest it.
+    if wallpaper.contains(where: { $0.modal }) { return }
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    let myPID = ProcessInfo.processInfo.processIdentifier
+    let primaryH = NSScreen.screens.first?.frame.height ?? 0
+    let cols = 16, rows = 10
+    var changed = false
+    for pane in wallpaper {
+      let f = pane.screen.frame
+      // Window-server bounds use top-left origin global coordinates; Cocoa screens use bottom-left.
+      let frame = CGRect(x: f.minX, y: primaryH - f.maxY, width: f.width, height: f.height)
+      var coveredCells = 0
+      for row in 0..<rows {
+        for col in 0..<cols {
+          let p = CGPoint(
+            x: frame.minX + frame.width * (CGFloat(col) + 0.5) / CGFloat(cols),
+            y: frame.minY + frame.height * (CGFloat(row) + 0.5) / CGFloat(rows))
+          for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0 else { continue }
+            guard (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.95 else { continue }
+            guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value != myPID else { continue }
+            let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
+            guard let x = (b["X"] as? NSNumber)?.doubleValue, let y = (b["Y"] as? NSNumber)?.doubleValue,
+              let width = (b["Width"] as? NSNumber)?.doubleValue, let height = (b["Height"] as? NSNumber)?.doubleValue
+            else { continue }
+            if p.x >= x && p.x <= x + width && p.y >= y && p.y <= y + height { coveredCells += 1; break }
+          }
+        }
+      }
+      let covered = Double(coveredCells) / Double(cols * rows) >= 0.92
+      if covered != pane.covered { pane.covered = covered; changed = true }
+    }
+    if changed {
+      applyPause()
+      NSLog("碧池观鱼 wallpaper %@: %@", wallpaper.map { $0.covered ? "covered" : "visible" }.joined(separator: ","),
+        (userPaused || screensAsleep) ? "paused by user/sleep" : "auto")
     }
   }
 
@@ -454,7 +509,7 @@ extension AppDelegate: WKScriptMessageHandler {
 extension AppDelegate: WKNavigationDelegate {
   // A wallpaper page that (re)loads while the pond is paused starts out paused too.
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    if (userPaused || screensAsleep) && wallpaper.contains(where: { $0.webView === webView }) { applyPause() }
+    if wallpaper.contains(where: { $0.webView === webView && (userPaused || screensAsleep || $0.covered) }) { applyPause() }
     webView.evaluateJavaScript("window.pondControl && pondControl.state()") { [weak self] result, _ in
       guard let state = result as? [String: Any] else { return }
       if let w = state["weather"] as? String { self?.weather = w }
